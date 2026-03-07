@@ -100,13 +100,47 @@ function parseLRC(text, opts = {}) {
 
   // sort by start
   cues.sort((a,b)=>a.start - b.start)
-  // assign end times as next cue start
-  for (let i=0;i<cues.length;i++) {
-    if (i < cues.length-1) cues[i].end = cues[i+1].start
-    else cues[i].end = null
+  
+  // Merge lines with same start time (e.g., original + translation)
+  const merged = []
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i]
+    
+    // Check if next cue has same start time
+    if (i + 1 < cues.length && cues[i + 1].start === cue.start) {
+      // Merge multiple lines at same time
+      const group = [cue]
+      let j = i + 1
+      while (j < cues.length && cues[j].start === cue.start) {
+        group.push(cues[j])
+        j++
+      }
+      
+      // Combine: prioritize line with syllables as primary, others as secondary
+      const primary = group.find(c => c.syllables && c.syllables.length > 0) || group[0]
+      const secondaries = group.filter(c => c !== primary)
+      
+      // Merge texts: primary line with its syllables, plus secondary translations
+      const mergedCue = {
+        start: primary.start,
+        text: primary.text,
+        syllables: primary.syllables,
+        translations: secondaries.map(c => c.text) // Store translations
+      }
+      merged.push(mergedCue)
+      i = j - 1
+    } else {
+      merged.push(cue)
+    }
+  }
+  
+  // assign end times
+  for (let i=0;i<merged.length;i++) {
+    if (i < merged.length-1) merged[i].end = merged[i+1].start
+    else merged[i].end = null
   }
 
-  return cues
+  return merged
 }
 
 function buildTTML(cues, opts = {}) {
@@ -140,18 +174,24 @@ function buildTTML(cues, opts = {}) {
 </tt>`
 
   const parts = [header]
+  
+  // Track line numbers for itunes:key
+  let lineNum = 0
+  
   for (const cue of cues) {
+    lineNum++
     const begin = secToTTML(cue.start)
     const endAttr = cue.end ? ` end="${secToTTML(cue.end)}"` : ''
-    let content = ''
+    const itunesKey = `itunes:key="L${lineNum}"`
     
+    let pTag = ''
     if (cue.syllables && cue.syllables.length > 0) {
-      // Build spans with begin/end times for each syllable
+      // Build spans with begin/end times for each word/char
       const spans = []
       for (let i = 0; i < cue.syllables.length; i++) {
         const s = cue.syllables[i]
         const b = secToTTML(s.t)
-        // End time is the start of next syllable, or a default if last
+        // End time is the start of next syllable, or cue end, or estimate
         let e
         if (i < cue.syllables.length - 1) {
           e = secToTTML(cue.syllables[i + 1].t)
@@ -162,15 +202,30 @@ function buildTTML(cues, opts = {}) {
           e = secToTTML(s.t + 0.2)
         }
         const txt = opts.stripSpaces ? s.text.replace(/\s+/g,'') : s.text
-        spans.push(`<span begin="${b}" end="${e}">${escapeXml(txt)}</span>`)
+        spans.push(`<span xmlns="" begin="${b}" end="${e}">${escapeXml(txt)}</span>`)
       }
-      content = spans.join('')
+      pTag = `      <p xmlns="" begin="${begin}"${endAttr} ttm:agent="v1" ${itunesKey}>`
+      parts.push(pTag)
+      parts.push(...spans)
     } else {
+      // For lines without syllables, just wrap text
       const txt = opts.stripSpaces ? cue.text.replace(/\s+/g,'') : cue.text
-      content = escapeXml(txt)
+      pTag = `      <p xmlns="" begin="${begin}"${endAttr} ttm:agent="v1" ${itunesKey}>`
+      parts.push(pTag)
+      parts.push(`${escapeXml(txt)}`)
     }
-    parts.push(`      <p begin="${begin}"${endAttr} ttm:agent="v1">${content}</p>`)
+    
+    // If there are translations, output them as <span> without time attributes
+    if (cue.translations && cue.translations.length > 0) {
+      for (const trans of cue.translations) {
+        const txt = opts.stripSpaces ? trans.replace(/\s+/g,'') : trans
+        parts.push(`<span xmlns="" ttm:role="x-translation" xml:lang="zh-CN">${escapeXml(txt)}</span>`)
+      }
+    }
+    
+    parts.push('</p>')
   }
+  
   parts.push(footer)
   return parts.join('\n')
 }
